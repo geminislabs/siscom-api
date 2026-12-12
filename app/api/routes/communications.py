@@ -10,6 +10,7 @@ from app.api.deps import (
     raise_if_no_live_access,
     require_data_token,
     to_external_models,
+    translation_of,
     windows_for_request,
 )
 from app.core.database import get_db
@@ -64,6 +65,9 @@ async def get_communications_history(  # noqa: B008
     **Returns:**
     - Lista de comunicaciones de los dispositivos especificados
     """
+    # Solo en Vivo (v1.5): una unidad compartida no tiene histórico, solo
+    # última posición y stream. Va antes de consultar nada.
+    raise_if_any_shared(request, device_ids)
     # El histórico se recorta a la ventana de cada dispositivo dentro de la
     # consulta: un equipo reasignado conserva su periodo, no el del dueño
     # siguiente.
@@ -115,6 +119,9 @@ async def get_device_communications(
     - Sin filtro de fecha: Lista con campos básicos (CommunicationResponse)
     - Con filtro de fecha: Lista con TODOS los campos (CommunicationFullResponse)
     """
+    # Solo en Vivo (v1.5): sin histórico para unidades compartidas, con o sin
+    # fecha. El 403 precede al 404 de ventana: compartida nunca tiene histórico.
+    raise_if_any_shared(request, [device_id])
     if received_at is not None:
         # Una fecha fuera de la ventana no es "ese día no reportó".
         raise_if_date_outside_windows(
@@ -189,9 +196,20 @@ async def get_latest_communications_endpoint(  # noqa: B008
     # afirmaría "estos equipos no tienen posición", que es falso.
     record_query_fanout("/api/v1/communications/latest", len(device_ids))
     raise_if_no_live_access(request, device_ids)
-    results = await get_latest_communications(
-        db, live_internal_ids(request, device_ids)
-    )
+    ids = live_internal_ids(request, device_ids)
+    # Solo en Vivo (v1.5): de una unidad compartida solo sale telemetría. Sin
+    # filtro, la última fila puede ser una ALERTA (con su `msg_class`), así que
+    # las compartidas se consultan aparte y solo con `STATUS`. Las propias
+    # conservan el comportamiento de siempre.
+    translation = translation_of(request)
+    shared = [i for i in ids if translation.is_shared(i)]
+    own = [i for i in ids if not translation.is_shared(i)]
+    results = await get_latest_communications(db, own) if own else []
+    if shared:
+        results = [
+            *results,
+            *await get_latest_communications(db, shared, msg_class="STATUS"),
+        ]
     return to_external_models(
         request, [CommunicationLatestResponse.model_validate(r) for r in results]
     )
@@ -242,8 +260,9 @@ async def get_device_latest_communication(  # noqa: B008
     - Error 404 si el dispositivo no existe o no tiene comunicaciones
     """
     # La última ALERTA es una alerta, no telemetría: una unidad compartida no
-    # la expone (NEXUS-S2-03).
-    if class_.upper() == "ALERT":
+    # la expone (NEXUS-S2-03). Lista blanca, no negra: cualquier clase que no
+    # sea STATUS da 403 a una compartida (Solo en Vivo, v1.5).
+    if class_.strip().upper() != "STATUS":
         raise_if_any_shared(request, [device_id])
     raise_if_no_live_access(request, [device_id])
     result = await get_latest_communications(

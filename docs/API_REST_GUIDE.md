@@ -836,6 +836,11 @@ Estos tokens se usan para **compartir ubicaciones públicamente** con usuarios e
 `DATA_TOKEN_ENFORCED=false` —el valor por defecto— se verifica y registra pero
 no se rechaza.
 
+Unidades compartidas por otro equipo (contrato v1.5, Solo en Vivo): solo
+`GET .../communications/latest` sin `class=ALERT`; histórico, eventos y alertas
+dan `403 Not available for shared units`. Ver
+[DATA_TOKEN_SHARED_UNITS.md](DATA_TOKEN_SHARED_UNITS.md).
+
 Este servicio no tiene autenticación JWT: el módulo `app/core/security.py`
 que esta guía recomendaba conectar nunca se usó en ninguna ruta y se eliminó.
 

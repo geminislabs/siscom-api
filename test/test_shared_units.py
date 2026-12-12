@@ -188,32 +188,102 @@ class TestSharedUnitsOverHttp:
         assert response.status_code == 403
         assert response.json()["detail"] == "Not available for shared units"
 
-    def test_history_of_a_shared_device_comes_without_alerts(
-        self, client: TestClient, shared_store, monkeypatch
+    @pytest.mark.parametrize(
+        "path",
+        [
+            f"/api/v1/communications?device_ids={_REF}",
+            f"/api/v1/devices/{_REF}/communications",
+            f"/api/v1/devices/{_REF}/communications?received_at=2026-03-15",
+            f"/api/v1/devices/{_REF}/communications/latest?class=ALERT",
+            f"/api/v1/devices/{_REF}/communications/latest?class=alert",
+            f"/api/v1/devices/{_REF}/communications/latest?class=EVENT",
+        ],
+    )
+    def test_history_and_alerts_of_a_shared_device_are_forbidden(
+        self, client: TestClient, shared_store, monkeypatch, path
     ):
+        """Solo en Vivo (v1.5): sin histórico ni alertas, y sin tocar la BD."""
+        shared_store.windows[_IMEI] = _SHARED
+        consultas = []
+
+        async def spy(*args, **kwargs):
+            consultas.append(args)
+            return []
+
+        monkeypatch.setattr("app.api.routes.communications.get_communications", spy)
+        monkeypatch.setattr(
+            "app.api.routes.communications.get_latest_communications", spy
+        )
+        response = client.get(path, headers={"Authorization": f"Bearer {_token()}"})
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Not available for shared units"
+        assert consultas == []
+
+    def test_mixed_request_with_a_shared_device_is_forbidden(
+        self, client: TestClient, shared_store
+    ):
+        """Una sola unidad compartida rechaza la petición entera."""
+        shared_store.granted[(_SCOPE, "dev", "ref-compartida")] = _UNIT_INTERNAL
+        response = client.get(
+            f"/api/v1/communications?device_ids={_REF}&device_ids=ref-compartida",
+            headers={"Authorization": f"Bearer {_token()}"},
+        )
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            f"/api/v1/communications/latest?device_ids={_REF}",
+            f"/api/v1/devices/{_REF}/communications/latest",
+        ],
+    )
+    def test_latest_position_of_a_shared_device_is_allowed(
+        self, client: TestClient, shared_store, monkeypatch, path
+    ):
+        from app.models.communications import CommunicationCurrentState
+
         shared_store.windows[_IMEI] = _SHARED
 
-        async def fake_history(session, device_ids, windows=None):
+        async def latest(session, device_ids, msg_class=None):
+            return [CommunicationCurrentState(device_id=d) for d in device_ids]
+
+        monkeypatch.setattr(
+            "app.api.routes.communications.get_latest_communications", latest
+        )
+        response = client.get(path, headers={"Authorization": f"Bearer {_token()}"})
+        assert response.status_code == 200
+
+    def test_latest_list_of_a_shared_device_only_reads_status(
+        self, client: TestClient, shared_store, monkeypatch
+    ):
+        """Sin `class`, la última fila podría ser una ALERTA: a una compartida
+        solo se le consulta STATUS; la propia sigue sin filtro."""
+        from app.models.communications import CommunicationCurrentState
+
+        shared_store.granted[(_SCOPE, "dev", "ref-compartida")] = _UNIT_INTERNAL
+        consultas = []
+
+        async def latest(session, device_ids, msg_class=None):
+            consultas.append((sorted(device_ids), msg_class))
             return [
-                {
-                    "id": 1,
-                    "device_id": _IMEI,
-                    "alert_type": "PANIC",
-                }
+                CommunicationCurrentState(device_id=d, msg_class=msg_class or "ALERT")
+                for d in device_ids
             ]
 
         monkeypatch.setattr(
-            "app.api.routes.communications.get_communications", fake_history
+            "app.api.routes.communications.get_latest_communications", latest
         )
         response = client.get(
-            f"/api/v1/communications?device_ids={_REF}",
+            f"/api/v1/communications/latest?device_ids={_REF}"
+            "&device_ids=ref-compartida",
             headers={"Authorization": f"Bearer {_token()}"},
         )
         assert response.status_code == 200
-        body = response.json()
-        assert body[0]["device_id"] == _REF
-        assert body[0]["alert_type"] is None
-        assert "PANIC" not in response.text
+        assert sorted(consultas, key=str) == sorted(
+            [([_IMEI], None), ([_UNIT_INTERNAL], "STATUS")], key=str
+        )
+        by_ref = {r["device_id"]: r["msg_class"] for r in response.json()}
+        assert by_ref == {_REF: "ALERT", "ref-compartida": "STATUS"}
 
     def test_own_device_keeps_its_alerts(
         self, client: TestClient, shared_store, monkeypatch
@@ -371,7 +441,7 @@ class TestSharedWindowIsEnforced:
         assert response.status_code == 404
         assert consultados == []
 
-    def test_history_outside_the_shared_window_is_rejected(
+    def test_history_of_an_expired_share_is_forbidden(
         self, client: TestClient, shared_store
     ):
         shared_store.windows[_IMEI] = _EXPIRED_SHARED
@@ -379,7 +449,9 @@ class TestSharedWindowIsEnforced:
             f"/api/v1/devices/{_REF}/communications?received_at=2026-03-15",
             headers={"Authorization": f"Bearer {_token()}"},
         )
-        assert response.status_code == 404
+        assert (
+            response.status_code == 403
+        )  # Solo en Vivo: compartida nunca tiene histórico
 
     def test_a_shared_unit_outside_the_scope_is_403(
         self, client: TestClient, shared_store
@@ -794,10 +866,14 @@ class TestEveryTelemetryEndpointRedactsSharedUnits:
         assert response.status_code == 200
         assert response.json()["msg_class"] == "ALERT"
 
-    def test_device_history_with_date_comes_without_alerts(
+    def test_device_history_with_date_is_forbidden(
         self, client: TestClient, shared_device, monkeypatch
     ):
+        """Solo en Vivo (v1.5): ya no se sirve histórico redactado, se niega."""
+        consultas = []
+
         async def history(session, device_ids, received_at=None, windows=None):
+            consultas.append(device_ids)
             return [{"id": 1, "device_id": _IMEI, "alert_type": "PANIC"}]
 
         monkeypatch.setattr("app.api.routes.communications.get_communications", history)
@@ -805,8 +881,9 @@ class TestEveryTelemetryEndpointRedactsSharedUnits:
             f"/api/v1/devices/{_REF}/communications?received_at=2026-03-15",
             headers={"Authorization": f"Bearer {_token()}"},
         )
-        assert response.status_code == 200
+        assert response.status_code == 403
         assert "PANIC" not in response.text
+        assert consultas == []
 
 
 @pytest.mark.unit
@@ -1127,3 +1204,233 @@ class TestObservationModeDoesNotRedact:
         translation = RefTranslation(enforcing=False)
         translation.add(_REF, _IMEI, _SHARED)
         assert redact_shared_frame(_POSITION, translation) is _POSITION
+
+
+# ── Solo en Vivo (v1.5): contrato HTTP completo de NEXUS-S3-06a ─────────────
+
+
+def _auth() -> dict:
+    return {"Authorization": f"Bearer {_token()}"}
+
+
+# Ventana compartida acotada a marzo: el 15 cae dentro, el 15 de abril fuera.
+_MARCH_SHARED = AccessWindow(
+    (
+        Interval(
+            datetime(2026, 3, 1, tzinfo=UTC),
+            datetime(2026, 4, 1, tzinfo=UTC),
+        ),
+    ),
+    shared=True,
+)
+
+# Todo lo que Solo en Vivo cierra para una unidad compartida (`_REF` → `_IMEI`
+# y `_UNIT` → `_UNIT_INTERNAL`, ambas compartidas).
+_FORBIDDEN_FOR_SHARED = [
+    f"/api/v1/communications?device_ids={_REF}",
+    f"/api/v1/devices/{_REF}/communications",
+    f"/api/v1/devices/{_REF}/communications?received_at=2026-03-15",
+    f"/api/v1/devices/{_REF}/communications?received_at=2026-04-15",
+    f"/api/v1/devices/{_REF}/communications/latest?class=ALERT",
+    _EVENTS,
+]
+
+# Las mismas rutas más lo que sí queda abierto (`latest` sin `class=ALERT`).
+_EVERY_HTTP_PATH = [
+    *_FORBIDDEN_FOR_SHARED,
+    f"/api/v1/communications/latest?device_ids={_REF}",
+    f"/api/v1/devices/{_REF}/communications/latest",
+]
+
+
+class _RepositorySpy:
+    """Sustituye las tres funciones de repositorio que usan las rutas y anota
+    cada llamada. Devuelve filas mínimas válidas para que un 200 sea un 200."""
+
+    def __init__(self, monkeypatch):
+        self.calls: list[tuple[str, tuple]] = []
+
+        async def get_communications(session, device_ids, **kwargs):
+            self.calls.append(("get_communications", tuple(device_ids)))
+            return [
+                {"id": 1, "device_id": d, "alert_type": "PANIC"} for d in device_ids
+            ]
+
+        async def get_latest_communications(session, device_ids, msg_class=None):
+            self.calls.append(("get_latest_communications", tuple(device_ids)))
+            return [_latest_row(d, msg_class or "STATUS") for d in device_ids]
+
+        async def get_events(session, **kwargs):
+            self.calls.append(("get_events", tuple(kwargs.get("unit_ids", ()))))
+            return [], None
+
+        monkeypatch.setattr(
+            "app.api.routes.communications.get_communications", get_communications
+        )
+        monkeypatch.setattr(
+            "app.api.routes.communications.get_latest_communications",
+            get_latest_communications,
+        )
+        monkeypatch.setattr("app.api.routes.events.get_events", get_events)
+
+
+class _UntouchableSession:
+    """Sesión de BD que anota cualquier uso: `execute`, `scalars`, `get`…"""
+
+    def __init__(self):
+        self.touched: list[str] = []
+
+    def __getattr__(self, name):
+        self.touched.append(name)
+        raise AssertionError(f"el 403 tocó la BD: session.{name}")
+
+
+@pytest.mark.unit
+class TestSoloEnVivoContract:
+    """NEXUS-S3-06a: con `DATA_TOKEN_ENFORCED=true`, de una unidad compartida
+    solo sale `/communications/latest` sin `class=ALERT` (más el WS)."""
+
+    @pytest.fixture
+    def all_shared(self, shared_store):
+        shared_store.windows[_IMEI] = _SHARED
+        return shared_store
+
+    @pytest.mark.parametrize("path", _FORBIDDEN_FOR_SHARED)
+    def test_history_events_and_alerts_are_403(
+        self, client: TestClient, all_shared, monkeypatch, path
+    ):
+        spy = _RepositorySpy(monkeypatch)
+        response = client.get(path, headers=_auth())
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Not available for shared units"
+        assert spy.calls == []
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            f"/api/v1/communications/latest?device_ids={_REF}",
+            f"/api/v1/devices/{_REF}/communications/latest",
+            f"/api/v1/devices/{_REF}/communications/latest?class=STATUS",
+        ],
+    )
+    def test_latest_without_alert_class_is_200(
+        self, client: TestClient, all_shared, monkeypatch, path
+    ):
+        spy = _RepositorySpy(monkeypatch)
+        response = client.get(path, headers=_auth())
+        assert response.status_code == 200
+        body = response.json()
+        rows = body if isinstance(body, list) else [body]
+        assert [r["device_id"] for r in rows] == [_REF]
+        assert {r["msg_class"] for r in rows} == {"STATUS"}
+        assert all("alert_type" not in r for r in rows)
+        assert spy.calls == [("get_latest_communications", (_IMEI,))]
+
+    def test_list_with_one_own_and_one_shared_is_403_whole(
+        self, client: TestClient, shared_store, monkeypatch
+    ):
+        """`_REF` es propia; `ref-compartida` no. Sin 200 parcial."""
+        shared_store.granted[(_SCOPE, "dev", "ref-compartida")] = _UNIT_INTERNAL
+        spy = _RepositorySpy(monkeypatch)
+        response = client.get(
+            f"/api/v1/communications?device_ids={_REF}&device_ids=ref-compartida",
+            headers=_auth(),
+        )
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Not available for shared units"
+        assert "PANIC" not in response.text
+        assert spy.calls == []
+
+    def test_own_device_alone_still_gets_its_history(
+        self, client: TestClient, shared_store, monkeypatch
+    ):
+        """Control del anterior: sin la compartida, la propia responde 200."""
+        spy = _RepositorySpy(monkeypatch)
+        response = client.get(
+            f"/api/v1/communications?device_ids={_REF}", headers=_auth()
+        )
+        assert response.status_code == 200
+        assert spy.calls == [("get_communications", (_IMEI,))]
+
+    @pytest.mark.parametrize(
+        ("received_at", "own_status"),
+        [("2026-03-15", 200), ("2026-04-15", 404)],
+        ids=["fecha-dentro-de-ventana", "fecha-fuera-de-ventana"],
+    )
+    def test_dated_history_is_403_before_the_window_404(
+        self, client: TestClient, shared_store, monkeypatch, received_at, own_status
+    ):
+        """Con fecha dentro de la ventana, 403 igual; con fecha fuera, 403 y no
+        404. El control con la misma ventana sin `shared` prueba que el 404 de
+        ventana existe y que solo lo tapa el 403 de compartida."""
+        url = f"/api/v1/devices/{_REF}/communications?received_at={received_at}"
+        spy = _RepositorySpy(monkeypatch)
+
+        shared_store.windows[_IMEI] = _MARCH_SHARED
+        response = client.get(url, headers=_auth())
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Not available for shared units"
+        assert spy.calls == []
+
+        shared_store.windows[_IMEI] = AccessWindow(_MARCH_SHARED.intervals)
+        assert client.get(url, headers=_auth()).status_code == own_status
+
+    def test_events_of_a_single_shared_unit_do_not_query(
+        self, client: TestClient, shared_store, monkeypatch
+    ):
+        spy = _RepositorySpy(monkeypatch)
+        response = client.get(_EVENTS, headers=_auth())
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Not available for shared units"
+        assert spy.calls == []
+
+    @pytest.mark.parametrize("path", _FORBIDDEN_FOR_SHARED)
+    def test_the_403_never_touches_the_database(
+        self, client: TestClient, all_shared, monkeypatch, path
+    ):
+        """Ni el repositorio ni la sesión: el 403 sale antes de cualquier I/O
+        de BD. La sesión real se sustituye por una que falla al primer uso."""
+        from app.core.database import get_db
+        from app.main import app
+
+        session = _UntouchableSession()
+
+        async def untouchable_db():
+            yield session
+
+        app.dependency_overrides[get_db] = untouchable_db
+        spy = _RepositorySpy(monkeypatch)
+
+        response = client.get(path, headers=_auth())
+        assert response.status_code == 403
+        assert spy.calls == []
+        assert session.touched == []
+
+
+@pytest.mark.unit
+class TestObservationModeChangesNoResponse:
+    """Con `DATA_TOKEN_ENFORCED=false` Solo en Vivo no existe: que la unidad
+    sea compartida o propia no cambia ni el estado ni el cuerpo de ninguna
+    respuesta, ni las consultas que se hacen."""
+
+    @pytest.mark.parametrize("path", _EVERY_HTTP_PATH)
+    def test_shared_and_own_answer_the_same(
+        self, client: TestClient, shared_store, monkeypatch, path
+    ):
+        monkeypatch.setattr("app.api.deps.settings.DATA_TOKEN_ENFORCED", False)
+
+        def call(window_imei, window_unit):
+            shared_store.windows[_IMEI] = window_imei
+            shared_store.windows[_UNIT_INTERNAL] = window_unit
+            spy = _RepositorySpy(monkeypatch)
+            response = client.get(path, headers=_auth())
+            return response.status_code, response.json(), spy.calls
+
+        as_shared = call(_MARCH_SHARED, _MARCH_SHARED)
+        as_own = call(AccessWindow.always(), AccessWindow.always())
+
+        assert as_shared == as_own
+        assert as_shared[0] == 200
+        # Y la alerta de la fila no se redacta en observación.
+        if "/communications?" in path or path.endswith("/communications"):
+            assert as_shared[1][0]["alert_type"] == "PANIC"

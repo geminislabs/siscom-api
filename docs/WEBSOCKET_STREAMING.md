@@ -486,8 +486,10 @@ ws://localhost:8000/api/v1/public/share-location/stream?token=v4.local.xxx...
 | 1008   | Policy Violation | Enlace revocado con la conexión abierta (evento `revoked` previo) |
 | 1013   | Try Again Later | Almacén de autorización (Valkey) inaccesible |
 
-> Con `DATA_TOKEN_ENFORCED=true`, `/stream` también se revalida periódicamente:
-> ver [DATA_TOKEN_SHARED_UNITS.md](DATA_TOKEN_SHARED_UNITS.md).
+> Con `DATA_TOKEN_ENFORCED=true`, `/stream` también se revalida periódicamente
+> y, para una unidad compartida (contrato v1.5, Solo en Vivo), solo emite
+> telemetría: sin alertas ni `alert_type`. Ver
+> [DATA_TOKEN_SHARED_UNITS.md](DATA_TOKEN_SHARED_UNITS.md).
 
 ### Ejemplo JavaScript
 

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Solo en Vivo: unidades compartidas sin histórico (contrato v1.5). Una unidad compartida por otro
+  equipo solo expone `GET .../communications/latest` sin `class=ALERT` y el WS `/stream`
+  telemétrico; el histórico de comunicaciones, los eventos y las alertas responden
+  `403 Not available for shared units`. Solo cambia respuestas con `DATA_TOKEN_ENFORCED=true`.
+  Incluye la nota de producción de `SCOPE_REVALIDATE_SECS`. Ver
+  [docs/DATA_TOKEN_SHARED_UNITS.md](docs/DATA_TOKEN_SHARED_UNITS.md)
+
 ## [1.4.1] - 2026-10-11
 
 ### Security

@@ -591,7 +591,9 @@ def raise_if_date_outside_windows(request: Request, refs: list[str], instant) ->
 def raise_if_any_shared(request: Request, refs: list[str]) -> None:
     """403 si alguna referencia pedida es una unidad compartida.
 
-    Para los endpoints que no son telemetría (eventos, alertas). Se rechaza la
+    Para todo lo que no es tiempo presente (Solo en Vivo, contrato v1.5):
+    histórico de comunicaciones, eventos y alertas. Una unidad compartida solo
+    expone la última posición y el stream telemétrico. Se rechaza la
     petición entera en vez de filtrar: quien pregunta ya sabe qué unidades le
     comparten, así que no hay oráculo que proteger, y un 200 parcial ocultaría
     que esas unidades nunca van a devolver eventos.
@@ -958,7 +960,7 @@ class ShareGrant:
     porque el token viejo transporta el IMEI directamente.
     """
 
-    def __init__(  # noqa: PLR0913 — todos son parte del alcance concedido
+    def __init__(  # noqa: PLR0913, PLR0917 — todos son parte del alcance concedido
         self,
         device_ref: str,
         device_id: str,
