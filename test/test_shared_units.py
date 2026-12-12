@@ -10,6 +10,7 @@ Dos propiedades, y las dos fallan hacia el lado seguro:
    en la siguiente revalidación.
 """
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -499,10 +500,49 @@ class TestWatchdogClosesOpenStreams:
         store = _FakeScopeStore()
         store.revoked.add(_SCOPE)
         monkeypatch.setattr("app.api.deps.scope_store", store)
-        monkeypatch.setattr("app.api.routes.stream.settings.SCOPE_REVALIDATE_SECS", 0)
 
-        reason = await revalidation_watchdog(_translation(False))
+        reason = await asyncio.wait_for(
+            revalidation_watchdog(_translation(False), interval=0), 2
+        )
         assert reason == (1008, "Data token revoked")
+
+    async def test_watchdog_uses_the_injected_interval_and_sleep(self, monkeypatch):
+        """El ritmo del bucle se inyecta: el test no toca el reloj ni la
+        configuración global, y sabe exactamente cuántas esperas hubo."""
+        from app.api.routes.stream import revalidation_watchdog
+
+        store = _FakeScopeStore()
+        monkeypatch.setattr("app.api.deps.scope_store", store)
+        waits: list[float] = []
+
+        async def fake_sleep(seconds):
+            waits.append(seconds)
+            if len(waits) == 2:
+                store.revoked.add(_SCOPE)
+
+        reason = await asyncio.wait_for(
+            revalidation_watchdog(_translation(False), interval=7, sleep=fake_sleep),
+            2,
+        )
+        assert reason == (1008, "Data token revoked")
+        assert waits == [7, 7]
+
+    async def test_watchdog_defaults_to_the_configured_interval(self, monkeypatch):
+        from app.api.routes.stream import revalidation_watchdog
+
+        store = _FakeScopeStore()
+        store.revoked.add(_SCOPE)
+        monkeypatch.setattr("app.api.deps.scope_store", store)
+        monkeypatch.setattr("app.api.routes.stream.settings.SCOPE_REVALIDATE_SECS", 3)
+        waits: list[float] = []
+
+        async def fake_sleep(seconds):
+            waits.append(seconds)
+
+        await asyncio.wait_for(
+            revalidation_watchdog(_translation(False), sleep=fake_sleep), 2
+        )
+        assert waits == [3]
 
     async def test_process_loop_closes_the_socket_when_watchdog_fires(self):
         import asyncio
@@ -522,6 +562,76 @@ class TestWatchdogClosesOpenStreams:
                 timeout=2,
             )
         assert ws.closed == (1008, "Data token revoked")
+
+    async def test_process_loop_cancels_the_watchdog_on_client_disconnect(self):
+        """Si el cliente se va, el watchdog (que nunca termina por sí solo
+        mientras el scope siga vivo) tiene que quedar cancelado."""
+        from fastapi import WebSocketDisconnect
+
+        from app.api.routes.stream import process_websocket_messages
+
+        class _DisconnectingSocket(_ClosingSocket):
+            async def receive(self):
+                return {"type": "websocket.disconnect", "code": 1000}
+
+        watchdog = asyncio.ensure_future(asyncio.sleep(3600))
+        with pytest.raises(WebSocketDisconnect):
+            await asyncio.wait_for(
+                process_websocket_messages(
+                    _DisconnectingSocket(), [asyncio.Queue()], None, watchdog
+                ),
+                timeout=2,
+            )
+        assert watchdog.cancelled()
+
+    async def test_endpoint_finally_cancels_the_watchdog_if_the_loop_never_runs(
+        self, monkeypatch
+    ):
+        """El bloque finally de `websocket_stream` cancela el watchdog aunque
+        `process_websocket_messages` falle antes de hacerse cargo de él."""
+        from app.api.routes import stream
+
+        started = asyncio.Event()
+        watchdogs: list[asyncio.Task] = []
+
+        async def never_revoked(_translation):
+            watchdogs.append(asyncio.current_task())
+            started.set()
+            await asyncio.sleep(3600)
+
+        async def ok_ids(_ws, _ids):
+            return [_REF]
+
+        async def authorized(_ws, _refs):
+            return True, None, _translation(False)
+
+        async def subscribe(_ids, route):
+            return [asyncio.Queue()]
+
+        async def noop(*_a, **_k):
+            return None
+
+        async def boom(*_a, **_k):
+            await started.wait()
+            raise RuntimeError("falla antes del bucle")
+
+        class _Socket(_ClosingSocket):
+            async def accept(self, subprotocol=None):
+                return None
+
+        monkeypatch.setattr(stream, "validate_device_ids", ok_ids)
+        monkeypatch.setattr(stream, "authorize_websocket", authorized)
+        monkeypatch.setattr(stream, "revalidation_watchdog", never_revoked)
+        monkeypatch.setattr(stream, "process_websocket_messages", boom)
+        monkeypatch.setattr(stream.ws_broker, "subscribe", subscribe)
+        monkeypatch.setattr(stream.ws_broker, "unsubscribe", noop)
+        monkeypatch.setattr(stream.metrics_client, "increment_active_connections", noop)
+        monkeypatch.setattr(stream.metrics_client, "decrement_active_connections", noop)
+
+        await asyncio.wait_for(stream.websocket_stream(_Socket(), _REF), timeout=2)
+
+        assert len(watchdogs) == 1
+        assert watchdogs[0].cancelled()
 
 
 @pytest.mark.unit
@@ -969,9 +1079,10 @@ class TestRevocationDuringAnOpenStream:
 
         store.is_revoked = counting
         monkeypatch.setattr("app.api.deps.scope_store", store)
-        monkeypatch.setattr("app.api.routes.stream.settings.SCOPE_REVALIDATE_SECS", 0)
 
-        reason = await asyncio.wait_for(revalidation_watchdog(_translation(True)), 2)
+        reason = await asyncio.wait_for(
+            revalidation_watchdog(_translation(True), interval=0), 2
+        )
         assert reason == (1008, "Data token revoked")
         assert checks == 3
 
@@ -981,11 +1092,12 @@ class TestRevocationDuringAnOpenStream:
         from app.api.routes.stream import revalidation_watchdog
 
         monkeypatch.setattr("app.api.deps.scope_store", _FakeScopeStore())
-        monkeypatch.setattr("app.api.routes.stream.settings.SCOPE_REVALIDATE_SECS", 0)
         translation = _translation(True)
         translation.claims = _claims(minutes=-1)
 
-        reason = await asyncio.wait_for(revalidation_watchdog(translation), 2)
+        reason = await asyncio.wait_for(
+            revalidation_watchdog(translation, interval=0), 2
+        )
         assert reason == (1008, "Data token expired")
 
     def test_revalidation_interval_has_a_tight_default(self):

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -286,18 +287,44 @@ async def create_keepalive_task(
     return asyncio.create_task(send_keepalive())
 
 
-async def revalidation_watchdog(translation: RefTranslation) -> tuple[int, str]:
+async def revalidation_watchdog(
+    translation: RefTranslation,
+    *,
+    interval: float | None = None,
+    sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+) -> tuple[int, str]:
     """Vigila la revocación de una conexión abierta.
 
     Termina, devolviendo `(código, motivo)`, en cuanto la conexión deja de
     estar autorizada. Sin esto, revocar un permiso compartido no cortaría el
     stream hasta que el cliente se reconectara.
+
+    `interval` (por defecto `settings.SCOPE_REVALIDATE_SECS`, leído en cada
+    llamada) y `sleep` son inyectables para que los tests controlen el ritmo
+    del bucle sin parchear la configuración global ni depender del reloj.
     """
+    wait = settings.SCOPE_REVALIDATE_SECS if interval is None else interval
     while True:
-        await asyncio.sleep(settings.SCOPE_REVALIDATE_SECS)
+        await sleep(wait)
         reason = await websocket_revocation_reason(translation)
         if reason is not None:
             return reason
+
+
+async def stop_watchdog(watchdog: asyncio.Task | None) -> None:
+    """Cancela el watchdog de revalidación y espera a que termine.
+
+    Idempotente: se puede llamar con `None` o con una task ya terminada. Usa
+    `asyncio.wait` en lugar de `await watchdog` para no tener que suprimir
+    `CancelledError`: así la cancelación del propio llamador (p. ej. el
+    servidor cerrando) sigue propagándose y no se traga por accidente.
+    """
+    if watchdog is None:
+        return
+    watchdog.cancel()
+    await asyncio.wait([watchdog])
+    if not watchdog.cancelled() and watchdog.exception() is not None:
+        logger.debug(f"Watchdog terminó con error: {watchdog.exception()!r}")
 
 
 async def _deliver_event(
@@ -414,10 +441,7 @@ async def process_websocket_messages(
         receive_task.cancel()
         with suppress(asyncio.CancelledError, Exception):
             await receive_task
-        if watchdog is not None:
-            watchdog.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await watchdog
+        await stop_watchdog(watchdog)
 
 
 async def cleanup_websocket_connection(
@@ -446,6 +470,7 @@ async def websocket_stream(websocket: WebSocket, device_ids: str | None = None):
     """Endpoint WebSocket para recibir eventos de dispositivos en tiempo real."""
     # Un span por conexión, de la entrada al cierre. Cero spans por trama GPS.
     session = open_ws_session("/api/v1/stream", "stream")
+    watchdog: asyncio.Task | None = None
     try:
         # Validar ANTES de aceptar: una conexión que no supera la validación
         # nunca llega a establecerse.
@@ -505,6 +530,12 @@ async def websocket_stream(websocket: WebSocket, device_ids: str | None = None):
         session.set_outcome("error")
         logger.error("ws.error", extra={"route": "stream"}, exc_info=True)
     finally:
+        # Garantía: el watchdog no sobrevive a la conexión aunque
+        # `process_websocket_messages` no llegue a ejecutarse o a cancelarlo
+        # (excepción entre crear la task y entrar al bucle). Una task huérfana
+        # aquí sigue sondeando el scope store cada SCOPE_REVALIDATE_SECS para
+        # siempre, y en tests deja el event loop sin terminar.
+        await stop_watchdog(watchdog)
         if "keepalive_task" in locals():
             await cleanup_websocket_connection(
                 keepalive_task,

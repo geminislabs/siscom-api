@@ -36,6 +36,7 @@ aio-statsd
 # --- Pruebas y cliente HTTP ---
 pytest
 pytest-asyncio
+pytest-timeout
 httpx
 
 # --- Tipos opcionales y dev helpers ---
