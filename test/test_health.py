@@ -50,17 +50,27 @@ class TestHealthEndpoint:
         assert "version" in data
         assert isinstance(data["version"], str)
 
-    def test_health_check_version_is_the_release(self, client: TestClient):
+    def test_health_check_version_is_the_release(self, client: TestClient, monkeypatch):
         """
         Test: la versión es la del fichero VERSION que escribe el commit de
         release, no una constante. Antes decía 0.1.0 con v1.3.0 desplegada.
+
+        Aislado del entorno (NEXUS-S3-03): un .env local con APP_VERSION
+        viejo no debe tumbar el test. El default se comprueba con
+        ``Settings(_env_file=None)`` y /health debe exponer ``settings``.
         """
+        from app.core.config import Settings, settings
+
         version = (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
+        monkeypatch.delenv("APP_VERSION", raising=False)
+
+        defaults = Settings(_env_file=None)
+        assert version == defaults.APP_VERSION
+        assert version != "0.1.0"
 
         data = client.get("/health").json()
 
-        assert data["version"] == version
-        assert data["version"] != "0.1.0"
+        assert data["version"] == settings.APP_VERSION
 
     def test_health_check_response_format(self, client: TestClient):
         """

@@ -78,6 +78,12 @@ python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --cov=app --cov-report=term-missing --cov-report=html --cov-fail-under=65"
 asyncio_mode = "auto"
+# Ningún test puede colgar la suite (NEXUS-S3-03): a los 60 s pytest-timeout
+# vuelca el stack de todos los hilos y aborta. Método "thread" porque
+# "signal" no interrumpe un await bloqueado en el event loop ni un socket
+# de psycopg esperando a Postgres.
+timeout = 60
+timeout_method = "thread"
 markers = [
     "unit: Unit tests",
     "integration: Integration tests",

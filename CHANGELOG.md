@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Solo en Vivo: unidades compartidas sin histórico (contrato v1.5). Una unidad compartida por otro
+  equipo solo expone `GET .../communications/latest` sin `class=ALERT` y el WS `/stream`
+  telemétrico; el histórico de comunicaciones, los eventos y las alertas responden
+  `403 Not available for shared units`. Solo cambia respuestas con `DATA_TOKEN_ENFORCED=true`.
+  Incluye la nota de producción de `SCOPE_REVALIDATE_SECS`. Ver
+  [docs/DATA_TOKEN_SHARED_UNITS.md](docs/DATA_TOKEN_SHARED_UNITS.md)
+
 ## [1.4.1] - 2026-10-11
 
 ### Security
@@ -76,6 +85,11 @@ cortó por versión y no se puede atribuir cada entrada a su tag sin reconstruir
 - `.editorconfig`, `.python-version`, `.gitleaks.toml`
 - GitHub pull request template and issue templates
 - `make validate`, `make run-dev`, `make scan-secrets`, `make audit-deps`, `make scan-osv`
+- Data token contract v1.4 (NEXUS-S2-03): shared units (`access: "shared"`) are telemetry-only —
+  events/alerts return `403`, alert fields are redacted, alert frames are dropped on WebSocket
+- Immediate revocation via `dt:scope:<scope_ref>:revoked` (checked uncached per request, at WS
+  handshake and every `SCOPE_REVALIDATE_SECS` on open WebSockets); see `docs/DATA_TOKEN_SHARED_UNITS.md`
+- `SCOPE_REVALIDATE_SECS` setting (default 10)
 
 ### Changed
 
