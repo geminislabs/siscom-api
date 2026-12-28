@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-28
+
+**Sin migraciones** (este servicio no tiene). **Con `DATA_TOKEN_ENFORCED=false` casi nada cambia en
+producción.** La única excepción son los enlaces públicos de compartir ubicación, que no dependen
+de esa variable: ahora respetan la marca de revocación al abrirse y también con la conexión abierta.
+Ya dependían de Valkey para resolverse, así que no suman una dependencia nueva.
+
+**Rollback.** Redesplegar `v1.4.1` (Actions → Deploy → Run workflow sobre el tag).
+
+### Added
+
+- Contrato v1.4 del scope (NEXUS-S2-03): `access: "shared"` en `dt:scope:*` (un nivel desconocido
+  se deniega) y la marca `dt:scope:<ref>:revoked`, que se consulta sin caché en cada petición HTTP
+  y cada `SCOPE_REVALIDATE_SECS` (por defecto 10) en los WebSocket abiertos. Falla cerrado.
+  Admin-api escribe ambas cosas desde `v1.70.0`.
+
 ### Changed
 
 - Solo en Vivo: unidades compartidas sin histórico (contrato v1.5). Una unidad compartida por otro
@@ -15,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `403 Not available for shared units`. Solo cambia respuestas con `DATA_TOKEN_ENFORCED=true`.
   Incluye la nota de producción de `SCOPE_REVALIDATE_SECS`. Ver
   [docs/DATA_TOKEN_SHARED_UNITS.md](docs/DATA_TOKEN_SHARED_UNITS.md)
+- La suite de tests termina sin colgarse (NEXUS-S3-03).
+
+### Security
+
+- `black` 26.10.1, OpenTelemetry 1.45.2 / 0.66b2 y `setuptools` 84.2.1, por avisos de pip-audit.
 
 ## [1.4.1] - 2026-10-11
 
