@@ -72,6 +72,20 @@ SqliteTestSessionLocal = sessionmaker(
 )
 
 
+@pytest_asyncio.fixture(scope="session", loop_scope="session", autouse=True)
+async def dispose_test_engines():
+    """Cierra los engines de test al terminar la sesión.
+
+    ``sqlite_test_engine`` usa StaticPool: su única conexión aiosqlite vive en
+    un hilo no daemon que, si no se cierra, impide que el intérprete termine
+    (la suite se cuelga tras el último test). Lo dispara
+    ``test/test_sqlite_example.py`` vía ``db_session_sqlite``/``client_sqlite``.
+    """
+    yield
+    await sqlite_test_engine.dispose()
+    await test_engine.dispose()
+
+
 @pytest.fixture(autouse=True)
 def disable_external_services(monkeypatch):
     """Evita que Kafka/StatsD bloqueen o relenticen los tests."""

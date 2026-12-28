@@ -8,9 +8,18 @@ from datetime import datetime
 
 import pytest
 
-from app.core.config import settings
+from app.core.config import Settings, settings
+
+_DB_ENV_VARS = ("DB_HOST", "DB_PORT", "DB_USERNAME", "DB_PASSWORD", "DB_DATABASE")
+_KAFKA_ENV_VARS = (
+    "KAFKA_BOOTSTRAP_SERVERS",
+    "KAFKA_TOPIC",
+    "KAFKA_GROUP_ID",
+    "KAFKA_AUTO_OFFSET_RESET",
+)
 
 
+@pytest.mark.no_db
 class TestConfigCoverage:
     """Tests para cubrir app/core/config.py"""
 
@@ -23,21 +32,41 @@ class TestConfigCoverage:
         assert settings.DB_HOST in url
         assert str(settings.DB_PORT) in url
 
-    def test_settings_defaults(self):
-        """Test: Settings tiene valores por defecto razonables."""
-        assert settings.APP_NAME == "siscom-api"
-        assert settings.DB_PORT == 5432
-        assert settings.ALLOWED_ORIGINS
-        assert settings.STATSD_PORT == 8126
+    def test_settings_defaults(self, monkeypatch):
+        """Test: Settings tiene valores por defecto razonables.
 
-    def test_kafka_config_defaults(self):
-        """Test: Kafka tiene configuración por defecto."""
-        assert settings.KAFKA_BOOTSTRAP_SERVERS == "localhost:9092"
-        # KAFKA_TOPIC puede variar según .env
-        assert isinstance(settings.KAFKA_TOPIC, str)
-        assert len(settings.KAFKA_TOPIC) > 0
-        assert settings.KAFKA_GROUP_ID == "siscom-api-consumer"
-        assert settings.KAFKA_AUTO_OFFSET_RESET == "latest"
+        Aísla el entorno (sin ``.env`` y sin DB_* exportadas) para comparar con
+        los defaults de la clase: así pasa aunque se corra con DB_PORT=55440.
+        """
+        for var in _DB_ENV_VARS:
+            monkeypatch.delenv(var, raising=False)
+
+        defaults = Settings(_env_file=None)
+
+        assert defaults.APP_NAME == "siscom-api"
+        assert defaults.DB_PORT == 5432
+        assert Settings.model_fields["ALLOWED_ORIGINS"].default == (
+            defaults.ALLOWED_ORIGINS
+        )
+        assert defaults.ALLOWED_ORIGINS
+        assert defaults.STATSD_PORT == 8126
+
+    def test_kafka_config_defaults(self, monkeypatch):
+        """Test: Kafka tiene configuración por defecto.
+
+        Sin ``.env`` ni KAFKA_* exportadas: el ``.env`` local puede fijar otro
+        KAFKA_GROUP_ID.
+        """
+        for var in _KAFKA_ENV_VARS:
+            monkeypatch.delenv(var, raising=False)
+
+        defaults = Settings(_env_file=None)
+
+        assert defaults.KAFKA_BOOTSTRAP_SERVERS == "localhost:9092"
+        assert isinstance(defaults.KAFKA_TOPIC, str)
+        assert len(defaults.KAFKA_TOPIC) > 0
+        assert defaults.KAFKA_GROUP_ID == "siscom-api-consumer"
+        assert defaults.KAFKA_AUTO_OFFSET_RESET == "latest"
 
 
 class TestSchemasCoverage:
